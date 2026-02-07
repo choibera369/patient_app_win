@@ -11,10 +11,12 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
     QScrollArea, QGridLayout, QPushButton
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QFont
 
 from typing import Dict, Any, Optional
+import json
+from pathlib import Path
 
 
 class DiagnosisWidget(QWidget):
@@ -22,13 +24,18 @@ class DiagnosisWidget(QWidget):
 
     generate_prescription = pyqtSignal(dict, dict, dict)  # patient, measurements, nls
 
+    # selected_patient.json 경로
+    _SELECTED_FILE = Path(__file__).parent.parent.parent / "nls_automation" / "selected_patient.json"
+
     def __init__(self, supabase_client):
         super().__init__()
         self.supabase = supabase_client
         self.current_patient = None
         self.current_measurements = None
         self.current_nls = None
+        self._last_selected_id = None
         self.init_ui()
+        self._start_patient_watch()
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -185,6 +192,53 @@ class DiagnosisWidget(QWidget):
         grid.addWidget(val, row, 1)
         return val
 
+    # ── 실시간 환자 감시 ──
+
+    def _start_patient_watch(self):
+        """selected_patient.json 파일을 2초마다 감시"""
+        self._watch_timer = QTimer()
+        self._watch_timer.timeout.connect(self._check_selected_patient)
+        self._watch_timer.start(2000)
+
+    def _check_selected_patient(self):
+        """파일이 바뀌면 자동으로 환자 리로드"""
+        try:
+            if not self._SELECTED_FILE.exists():
+                return
+            data = json.loads(self._SELECTED_FILE.read_text(encoding="utf-8"))
+            pid = data.get("patient_id")
+            if pid and pid != self._last_selected_id:
+                print(f"[SYNC] 환자 변경 감지: {pid}")
+                self._load_patient_by_id(pid)
+        except Exception:
+            pass
+
+    def _load_patient_by_id(self, patient_id: str):
+        """patient_id로 환자 + 측정 + NLS 전부 로드"""
+        patient = self.supabase.get_patient_full_data(patient_id)
+        if not patient:
+            print(f"[SYNC] patient_id {patient_id} 조회 실패")
+            return
+
+        self._last_selected_id = patient_id
+        self.current_patient = patient
+        self._update_patient_info(patient)
+
+        measurements = self.supabase.get_patient_measurements(patient_id)
+        self.current_measurements = measurements
+        self._update_measurements(measurements)
+
+        nls = self.supabase.get_patient_nls_results(patient_id)
+        self.current_nls = nls if nls else {}
+        self._update_nls(self.current_nls)
+
+        self.btn_generate.setEnabled(True)
+        self.status_label.setText(f"{patient.get('nombre', '?')}")
+        self.analysis_frame.setVisible(False)
+        print(f"[SYNC] 환자 로드 완료: {patient.get('nombre')}")
+
+    # ── 초기 로드 ──
+
     def load_latest_patient(self):
         """Auto-load selected patient from nls_auto, fallback to latest"""
         self.status_label.setText("Buscando paciente...")
@@ -194,15 +248,13 @@ class DiagnosisWidget(QWidget):
 
         # nls_auto에서 선택된 환자 우선 로드
         try:
-            import json
-            from pathlib import Path
-            selected_file = Path(__file__).parent.parent.parent / "nls_automation" / "selected_patient.json"
-            if selected_file.exists():
-                data = json.loads(selected_file.read_text(encoding="utf-8"))
+            if self._SELECTED_FILE.exists():
+                data = json.loads(self._SELECTED_FILE.read_text(encoding="utf-8"))
                 pid = data.get("patient_id")
                 if pid:
                     patient = self.supabase.get_patient_full_data(pid)
                     if patient:
+                        self._last_selected_id = pid
                         print(f"[SYNC] nls_auto 선택 환자 로드: {patient.get('nombre')}")
         except Exception as e:
             print(f"[SYNC] selected_patient.json 읽기 실패: {e}")
@@ -216,6 +268,7 @@ class DiagnosisWidget(QWidget):
             return
 
         self.current_patient = patient
+        self._last_selected_id = patient.get('id')
         self._update_patient_info(patient)
 
         # Load measurements
@@ -233,7 +286,7 @@ class DiagnosisWidget(QWidget):
             self.current_nls = {}
 
         self.btn_generate.setEnabled(True)
-        self.status_label.setText("Listo para analizar")
+        self.status_label.setText(f"{patient.get('nombre', 'Listo')}")
 
     def _update_patient_info(self, p: Dict[str, Any]):
         nombre = p.get('nombre', '—')

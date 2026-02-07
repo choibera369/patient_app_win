@@ -12,6 +12,9 @@ Requirements:
 import sys
 import os
 
+# QtWebEngine GPU 경고 억제 (IDCompositionDevice4)
+os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-gpu"
+
 # Add the app directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
